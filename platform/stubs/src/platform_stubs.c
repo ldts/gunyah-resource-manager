@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <rm_types.h>
+#include <util.h>
 
 #include <dt_overlay.h>
 #include <event.h>
@@ -59,6 +60,65 @@ platform_post_hlos_vm_init(const rm_env_data_t *env_data)
 	return OK;
 }
 
+#if defined(PLATFORM_HLOS_ALL_RAM) && PLATFORM_HLOS_ALL_RAM
+// Donate a free RAM range to the HLOS and map it at its physical address
+static error_t
+platform_hlos_add_ram(vm_t *vm, cap_id_t me_cap, paddr_t base, size_t size)
+{
+	error_t err = platform_vm_memory_donate_ddr(me_cap, base, size, true);
+	if (err != OK) {
+		(void)printf("HLOS memory donate %lx+%zx failed\n", base, size);
+		goto out;
+	}
+
+	err = vm_memory_map_partial(vm, VM_MEMUSE_NORMAL, me_cap, base, base,
+				    size, PGTABLE_ACCESS_RWX,
+				    PGTABLE_VM_MEMTYPE_NORMAL_WB);
+	if (err != OK) {
+		(void)printf("HLOS memory map %lx+%zx failed\n", base, size);
+	}
+
+out:
+	return err;
+}
+
+// Give the HLOS every free RAM range outside its main DDR range, so that it
+// sees all of the platform's DDR banks but the hypervisor's carve-out. No
+// RAM is left for other VMs.
+static error_t
+platform_hlos_add_all_ram(vm_t *vm, cap_id_t me_cap,
+			  const rm_env_data_t *env_data)
+{
+	error_t err	 = OK;
+	paddr_t hlos_end = vm->mem_base + vm->mem_size;
+
+	for (index_t i = 0U; i < env_data->free_ranges_count; i++) {
+		paddr_t base = env_data->free_ranges[i].base;
+		paddr_t end  = base + env_data->free_ranges[i].size;
+
+		if ((base < vm->mem_base) && (end > base)) {
+			paddr_t piece_end = util_min(end, vm->mem_base);
+			err = platform_hlos_add_ram(vm, me_cap, base,
+						    piece_end - base);
+			if (err != OK) {
+				goto out;
+			}
+		}
+		if (end > hlos_end) {
+			paddr_t piece_base = util_max(base, hlos_end);
+			err = platform_hlos_add_ram(vm, me_cap, piece_base,
+						    end - piece_base);
+			if (err != OK) {
+				goto out;
+			}
+		}
+	}
+
+out:
+	return err;
+}
+#endif
+
 error_t
 platform_hlos_create(vm_t *vm, const rm_env_data_t *env_data)
 {
@@ -87,6 +147,13 @@ platform_hlos_create(vm_t *vm, const rm_env_data_t *env_data)
 		(void)printf("HLOS memory map failed\n");
 		goto out;
 	}
+
+#if defined(PLATFORM_HLOS_ALL_RAM) && PLATFORM_HLOS_ALL_RAM
+	err = platform_hlos_add_all_ram(vm, me_cap, env_data);
+	if (err != OK) {
+		goto out;
+	}
+#endif
 
 	err = memextent_map(rm_get_device_me_cap(), vm->vm_config->addrspace,
 			    0U, PGTABLE_ACCESS_RW,
@@ -250,7 +317,11 @@ platform_primary_vm_init(rm_env_data_t *env_data, uintptr_t arg1,
 
 	// FIXME: for now assuming we can write up to this size into the
 	// original DTB region
+#if defined(PLATFORM_HLOS_DT_MAX_SIZE)
+	hlos_vm->image_dt_size = PLATFORM_HLOS_DT_MAX_SIZE;
+#else
 	hlos_vm->image_dt_size = DTBO_MAX_SIZE;
+#endif
 
 	ret = vm_dt_apply_hlos_overlay(hlos_vm);
 out:
