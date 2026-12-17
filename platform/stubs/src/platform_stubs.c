@@ -82,30 +82,42 @@ out:
 	return err;
 }
 
-// Give the HLOS every free RAM range outside its main DDR range, so that it
-// sees all of the platform's DDR banks but the hypervisor's carve-out. No
-// RAM is left for other VMs.
+// Give the HLOS every free RAM range outside its main DDR range and the
+// hypervisor's carve-out, which lies directly below it, so that it sees all of
+// the platform's DDR banks but the carve-out. No RAM is left for other VMs.
+//
+// The free ranges are those of the root partition before the hypervisor took
+// the root VM's memory out of them, so they overlap the RM's own memory in the
+// carve-out, which cannot be donated.
 static error_t
 platform_hlos_add_all_ram(vm_t *vm, cap_id_t me_cap,
 			  const rm_env_data_t *env_data)
 {
-	error_t err	 = OK;
-	paddr_t hlos_end = vm->mem_base + vm->mem_size;
+	error_t err	= OK;
+	paddr_t skip_lo = PLATFORM_HLOS_CARVEOUT_BASE;
+	paddr_t skip_hi = vm->mem_base + vm->mem_size;
+
+	if (skip_lo > vm->mem_base) {
+		(void)printf("HLOS DDR %lx below the carve-out %lx\n",
+			     vm->mem_base, skip_lo);
+		err = ERROR_ARGUMENT_INVALID;
+		goto out;
+	}
 
 	for (index_t i = 0U; i < env_data->free_ranges_count; i++) {
 		paddr_t base = env_data->free_ranges[i].base;
 		paddr_t end  = base + env_data->free_ranges[i].size;
 
-		if ((base < vm->mem_base) && (end > base)) {
-			paddr_t piece_end = util_min(end, vm->mem_base);
+		paddr_t piece_end = util_min(end, skip_lo);
+		if (base < piece_end) {
 			err = platform_hlos_add_ram(vm, me_cap, base,
 						    piece_end - base);
 			if (err != OK) {
 				goto out;
 			}
 		}
-		if (end > hlos_end) {
-			paddr_t piece_base = util_max(base, hlos_end);
+		paddr_t piece_base = util_max(base, skip_hi);
+		if (piece_base < end) {
 			err = platform_hlos_add_ram(vm, me_cap, piece_base,
 						    end - piece_base);
 			if (err != OK) {
@@ -175,7 +187,7 @@ platform_hlos_create(vm_t *vm, const rm_env_data_t *env_data)
 	}
 
 out:
-	return OK;
+	return err;
 }
 
 vmid_t
