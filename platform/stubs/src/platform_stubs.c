@@ -108,7 +108,7 @@ platform_hlos_create(vm_t *vm, const rm_env_data_t *env_data)
 	}
 
 out:
-	return OK;
+	return err;
 }
 
 vmid_t
