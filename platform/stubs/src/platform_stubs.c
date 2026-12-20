@@ -329,7 +329,11 @@ platform_primary_vm_init(rm_env_data_t *env_data, uintptr_t arg1,
 
 	// FIXME: for now assuming we can write up to this size into the
 	// original DTB region
+#if defined(PLATFORM_HLOS_DT_MAX_SIZE)
+	hlos_vm->image_dt_size = PLATFORM_HLOS_DT_MAX_SIZE;
+#else
 	hlos_vm->image_dt_size = DTBO_MAX_SIZE;
+#endif
 
 	ret = vm_dt_apply_hlos_overlay(hlos_vm);
 out:
